@@ -1,0 +1,52 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model TeamMember {
+  id        Int               @id @default(autoincrement())
+  name      String            @unique
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  plans     MaintenancePlan[] @relation("CompletedBy")
+}
+
+model Equipment {
+  id         Int               @id @default(autoincrement())
+  name       String
+  location   String
+  taskType   String
+  cycleLabel String
+  cycleDays  Int
+  lastDoneAt DateTime
+  isActive   Boolean           @default(true)
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  plans      MaintenancePlan[]
+}
+
+model MaintenancePlan {
+  id             Int         @id @default(autoincrement())
+  equipmentId    Int
+  weekStart      DateTime
+  day            String
+  slot           String
+  status         PlanStatus  @default(planned)
+  note           String      @default("")
+  /** 実行完了に進める直前の equipment.lastDoneAt（計画削除時に復元する） */
+  equipmentLastDoneAtSnapshot DateTime?
+  createdAt      DateTime    @default(now())
+  doneAt         DateTime?
+  doneByMemberId Int?
+  doneByMemberNames String   @default("")
+  equipment      Equipment   @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  doneByMember   TeamMember? @relation("CompletedBy", fields: [doneByMemberId], references: [id], onDelete: SetNull)
+}
+
+enum PlanStatus {
+  planned
+  done
+}

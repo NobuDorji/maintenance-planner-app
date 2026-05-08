@@ -1,0 +1,68 @@
+export const DEFAULT_TEAM_MEMBERS = ["田中", "佐藤", "鈴木", "高橋", "伊藤"] as const;
+
+export const DEFAULT_EQUIPMENT = [
+  {
+    name: "中塗りロボット",
+    location: "中塗り工程",
+    taskType: "ラップ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CB1ロボット",
+    location: "CB1工程",
+    taskType: "ラップ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CBINロボット",
+    location: "CBIN工程",
+    taskType: "ラップ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CB2ロボット",
+    location: "CB2工程",
+    taskType: "ラップ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CCINロボット",
+    location: "CCIN工程",
+    taskType: "ガン先タイツ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CCロボット",
+    location: "CC工程",
+    taskType: "ガン先タイツ交換",
+    cycleLabel: "週1",
+    cycleDays: 7,
+    lastDoneAt: "2026-04-27",
+  },
+  {
+    name: "CBIN O/P",
+    location: "CBIN工程",
+    taskType: "ビニール養生交換",
+    cycleLabel: "月1",
+    cycleDays: 30,
+    lastDoneAt: "2026-04-01",
+  },
+  {
+    name: "CCIN O/P",
+    location: "CCIN工程",
+    taskType: "ビニール養生交換",
+    cycleLabel: "月1",
+    cycleDays: 30,
+    lastDoneAt: "2026-04-01",
+  },
+] as const;
