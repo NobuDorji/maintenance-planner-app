@@ -7,31 +7,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
+  type DragEvent,
 } from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
-import {
-  DndContext,
-  DragOverlay,
-  PointerSensor,
-  TouchSensor,
-  pointerWithin,
-  useDraggable,
-  useDroppable,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-  type DragStartEvent,
-} from "@dnd-kit/core";
-import {
-  DROPPABLE_POOL_ID,
-  eqDragId,
-  parseDragId,
-  parseSlotDropId,
-  schDragId,
-  slotDropId,
-} from "@/lib/planner-dnd-ids";
 
 type Equipment = {
   id: number;
@@ -95,7 +74,7 @@ const formatDoneAtDisplay = (iso: string) => {
   return `${datePart} ${timePart}`;
 };
 
-/** 実行済みの「実施者」文字列から班員 ID を推測（編集ダイアログの初期選択用） */
+/** 実行済みの「実施者」文字列から班員 ID を推測（ダブルクリック編集用） */
 const memberIdsFromDoneNames = (names: string, members: TeamMember[]) => {
   const parts = names
     .split(/[、,]/)
@@ -130,125 +109,6 @@ const weekNavButtonClass = (active: boolean, emeraldAccent: boolean) => {
   return `${base} bg-slate-200 font-semibold text-slate-700 ring-slate-400 hover:bg-slate-200`;
 };
 
-function DraggableEquipmentCard({
-  equipment,
-  className,
-  children,
-}: {
-  equipment: Equipment;
-  className: string;
-  children: ReactNode;
-}) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
-    id: eqDragId(equipment.id),
-  });
-  const style = transform
-    ? { transform: `translate3d(${transform.x}px,${transform.y}px,0)` }
-    : undefined;
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...listeners}
-      {...attributes}
-      className={`touch-manipulation ${className} ${isDragging ? "opacity-55" : ""}`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function PlannerDropPool({
-  scheduleDragActive,
-  children,
-}: {
-  scheduleDragActive: boolean;
-  children: ReactNode;
-}) {
-  const { setNodeRef, isOver } = useDroppable({ id: DROPPABLE_POOL_ID });
-  return (
-    <div
-      ref={setNodeRef}
-      className={`space-y-4 rounded-xl transition-[box-shadow] duration-200 ${
-        scheduleDragActive
-          ? isOver
-            ? "bg-sky-50/90 ring-2 ring-sky-500 ring-offset-2 ring-offset-slate-50"
-            : "ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-50"
-          : ""
-      }`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function ScheduleDragHandle({
-  scheduleId,
-  disabled,
-  title = "長押ししてドラッグで枠を移動",
-}: {
-  scheduleId: number;
-  disabled?: boolean;
-  title?: string;
-}) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
-    id: schDragId(scheduleId),
-    disabled: disabled ?? false,
-  });
-  return (
-    <button
-      type="button"
-      ref={setNodeRef}
-      {...listeners}
-      {...attributes}
-      title={title}
-      aria-label={title}
-      data-drag-handle
-      className={`flex h-11 w-9 shrink-0 touch-none items-center justify-center rounded-md border border-slate-200 bg-white text-sm text-slate-500 shadow-sm select-none ${
-        disabled ? "cursor-default opacity-40" : "cursor-grab active:cursor-grabbing"
-      } ${isDragging ? "opacity-60" : ""}`}
-    >
-      ⋮⋮
-    </button>
-  );
-}
-
-function DroppableTimeCell({
-  day,
-  slot,
-  activeDragEquipmentId,
-  activeDragScheduleId,
-  children,
-}: {
-  day: string;
-  slot: string;
-  activeDragEquipmentId: number | null;
-  activeDragScheduleId: number | null;
-  children: ReactNode;
-}) {
-  const { setNodeRef, isOver } = useDroppable({
-    id: slotDropId(day, slot),
-  });
-  return (
-    <div
-      ref={setNodeRef}
-      className={`relative min-h-28 rounded-md border p-2 transition ${
-        activeDragEquipmentId
-          ? isOver
-            ? "border-blue-500 bg-blue-100 ring-2 ring-blue-400"
-            : "border-blue-300 bg-blue-50"
-          : activeDragScheduleId
-            ? isOver
-              ? "border-violet-400 bg-violet-100 ring-2 ring-violet-400"
-              : "border-violet-200 bg-violet-50/60"
-            : "border-slate-200 bg-white"
-      }`}
-    >
-      {children}
-    </div>
-  );
-}
-
 export default function Page() {
   const [equipmentList, setEquipmentList] = useState<Equipment[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
@@ -260,16 +120,9 @@ export default function Page() {
   const [selectedOperatorIds, setSelectedOperatorIds] = useState<number[]>([]);
   const [noteInput, setNoteInput] = useState("");
   const [activeDragScheduleId, setActiveDragScheduleId] = useState<number | null>(null);
-  const [dragOverlayLabel, setDragOverlayLabel] = useState<string | null>(null);
   const [pulseTaskId, setPulseTaskId] = useState<number | null>(null);
   const plannedTapTimerRef = useRef<number | null>(null);
   const slotDragActiveRef = useRef(false);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 10 } }),
-    useSensor(TouchSensor, {
-      activationConstraint: { delay: 200, tolerance: 8 },
-    }),
-  );
   const [isLoading, setIsLoading] = useState(true);
   const [weekRefreshing, setWeekRefreshing] = useState(false);
   const [weekStripHighlight, setWeekStripHighlight] = useState(false);
@@ -455,45 +308,30 @@ export default function Page() {
     return () => window.clearTimeout(id);
   }, [selectedWeekStart]);
 
-  const dropEquipmentOnCell = useCallback(
-    async (equipmentId: number, day: string, slotStr: string) => {
-      const response = await fetch("/api/schedules", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          equipmentId,
-          day,
-          slot: slotStr,
-          weekStart: selectedWeekStart.toISOString(),
-        }),
-      });
+  const handleDrop = async (day: string, slot: string) => {
+    if (!activeDragEquipmentId) return;
 
-      if (!response.ok) {
-        const data = (await response.json()) as { error?: string };
-        setErrorMessage(data.error ?? "計画の保存に失敗しました。");
-        return;
-      }
-
-      const data = (await response.json()) as { schedule: ScheduledTask };
-      setScheduledTasks((prev) => [...prev, data.schedule]);
-    },
-    [selectedWeekStart],
-  );
-
-  const moveScheduleToSlot = useCallback(async (scheduleId: number, day: string, slotStr: string) => {
-    const response = await fetch(`/api/schedules/${scheduleId}/slot`, {
-      method: "PATCH",
+    const response = await fetch("/api/schedules", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ day, slot: slotStr }),
+      body: JSON.stringify({
+        equipmentId: activeDragEquipmentId,
+        day,
+        slot,
+        weekStart: selectedWeekStart.toISOString(),
+      }),
     });
+
     if (!response.ok) {
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      setErrorMessage(data.error ?? "枠の移動に失敗しました。");
+      const data = (await response.json()) as { error?: string };
+      setErrorMessage(data.error ?? "計画の保存に失敗しました。");
       return;
     }
+
     const data = (await response.json()) as { schedule: ScheduledTask };
-    setScheduledTasks((prev) => prev.map((t) => (t.id === scheduleId ? data.schedule : t)));
-  }, []);
+    setScheduledTasks((prev) => [...prev, data.schedule]);
+    setActiveDragEquipmentId(null);
+  };
 
   const removeSchedule = useCallback(async (scheduleId: number) => {
     const response = await fetch(`/api/schedules/${scheduleId}`, {
@@ -578,7 +416,7 @@ export default function Page() {
     [completePlannedQuick],
   );
 
-  const handleTaskCardEdit = useCallback(
+  const handleTaskCardDoubleClick = useCallback(
     (task: ScheduledTask) => {
       if (plannedTapTimerRef.current) {
         window.clearTimeout(plannedTapTimerRef.current);
@@ -589,70 +427,33 @@ export default function Page() {
     [openDetailPanel],
   );
 
-  const handleDragStart = useCallback(
-    (event: DragStartEvent) => {
-      const parsed = parseDragId(String(event.active.id));
-      if (parsed?.type === "equipment") {
-        setActiveDragEquipmentId(parsed.equipmentId);
-        const eq = equipmentList.find((e) => e.id === parsed.equipmentId);
-        setDragOverlayLabel(eq?.name ?? "設備");
-        return;
-      }
-      if (parsed?.type === "schedule") {
-        slotDragActiveRef.current = true;
-        setActiveDragScheduleId(parsed.scheduleId);
-        const task = scheduledTasks.find((t) => t.id === parsed.scheduleId);
-        const eq = task ? equipmentById[task.equipmentId] : undefined;
-        setDragOverlayLabel(eq?.name ?? "計画");
-      }
-    },
-    [equipmentById, equipmentList, scheduledTasks],
-  );
-
-  const handleDragCancel = useCallback(() => {
-    window.setTimeout(() => {
-      slotDragActiveRef.current = false;
-    }, 0);
-    setActiveDragEquipmentId(null);
-    setActiveDragScheduleId(null);
-    setDragOverlayLabel(null);
+  const handleScheduleDragStart = useCallback((scheduleId: number) => {
+    slotDragActiveRef.current = true;
+    setActiveDragScheduleId(scheduleId);
   }, []);
 
-  const handleDragEnd = useCallback(
-    (event: DragEndEvent) => {
-      window.setTimeout(() => {
-        slotDragActiveRef.current = false;
-      }, 0);
-      setActiveDragEquipmentId(null);
+  const handleScheduleDragEnd = useCallback(() => {
+    window.setTimeout(() => {
+      slotDragActiveRef.current = false;
       setActiveDragScheduleId(null);
-      setDragOverlayLabel(null);
+    }, 100);
+  }, []);
 
-      const { active, over } = event;
-      if (!over) return;
+  const handleDragOverUnscheduled = useCallback((event: DragEvent) => {
+    event.preventDefault();
+  }, []);
 
-      const activeParsed = parseDragId(String(active.id));
-      const overId = String(over.id);
-
-      if (activeParsed?.type === "equipment") {
-        const slotInfo = parseSlotDropId(overId);
-        if (slotInfo) {
-          void dropEquipmentOnCell(activeParsed.equipmentId, slotInfo.day, slotInfo.slot);
-        }
-        return;
-      }
-
-      if (activeParsed?.type === "schedule") {
-        if (overId === DROPPABLE_POOL_ID) {
-          void removeSchedule(activeParsed.scheduleId);
-          return;
-        }
-        const slotInfo = parseSlotDropId(overId);
-        if (slotInfo) {
-          void moveScheduleToSlot(activeParsed.scheduleId, slotInfo.day, slotInfo.slot);
-        }
-      }
+  const handleDropOnUnscheduled = useCallback(
+    (event: DragEvent) => {
+      const text = event.dataTransfer.getData("text/plain").trim();
+      const match = /^schedule:(\d+)$/.exec(text);
+      if (!match) return;
+      event.preventDefault();
+      const scheduleId = Number(match[1]);
+      void removeSchedule(scheduleId);
+      setActiveDragScheduleId(null);
     },
-    [dropEquipmentOnCell, moveScheduleToSlot, removeSchedule],
+    [removeSchedule],
   );
 
   const saveDetailPanel = useCallback(async () => {
@@ -743,15 +544,8 @@ export default function Page() {
   }
 
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={pointerWithin}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
-      onDragCancel={handleDragCancel}
-    >
-      <main className="min-h-screen bg-slate-50 p-6">
-        <div className="mx-auto max-w-7xl space-y-4">
+    <main className="min-h-screen bg-slate-50 p-6">
+      <div className="mx-auto max-w-7xl space-y-4">
         <header className="space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <h1 className="text-2xl font-bold text-slate-900">
@@ -787,7 +581,7 @@ export default function Page() {
                 ：青色のカードは次週で期限が来る項目です。今週に既に計画があっても表示されます（別の日時枠へドラッグして、さらに来週分を前倒しできます）。
               </>
             ) : (
-              "未計画のカードをタイムテーブルへドラッグして計画（タブレットは長押しでドラッグ開始）"
+              "未計画のカードを右の枠へドラッグして計画"
             )}
           </p>
           <div className="flex gap-2 pt-1 text-xs">
@@ -806,8 +600,15 @@ export default function Page() {
         </header>
 
         <section className="grid gap-6 lg:grid-cols-[340px_1fr]">
-          <aside>
-            <PlannerDropPool scheduleDragActive={activeDragScheduleId != null}>
+          <aside
+            className={`space-y-4 rounded-xl transition-[box-shadow] duration-200 ${
+              activeDragScheduleId != null
+                ? "ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-50"
+                : ""
+            }`}
+            onDragOver={handleDragOverUnscheduled}
+            onDrop={handleDropOnUnscheduled}
+          >
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               {activeDragScheduleId != null ? (
                 <p className="mb-2 rounded-md bg-sky-100 px-2 py-1.5 text-center text-xs font-medium text-sky-900">
@@ -912,9 +713,11 @@ export default function Page() {
                 ) : (
                   <div className="space-y-3">
                     {filteredUnscheduledEquipments.map((equipment) => (
-                      <DraggableEquipmentCard
+                      <div
                         key={equipment.id}
-                        equipment={equipment}
+                        draggable
+                        onDragStart={() => setActiveDragEquipmentId(equipment.id)}
+                        onDragEnd={() => setActiveDragEquipmentId(null)}
                         className="cursor-grab rounded-lg border border-sky-200 bg-sky-50 p-3 shadow-sm active:cursor-grabbing"
                       >
                         <div className="flex flex-wrap items-center gap-2">
@@ -942,7 +745,7 @@ export default function Page() {
                             weekday: "short",
                           })}
                         </p>
-                      </DraggableEquipmentCard>
+                      </div>
                     ))}
                   </div>
                 )
@@ -957,9 +760,11 @@ export default function Page() {
               ) : (
                 <div className="space-y-3">
                   {filteredUnscheduledEquipments.map((equipment) => (
-                    <DraggableEquipmentCard
+                    <div
                       key={equipment.id}
-                      equipment={equipment}
+                      draggable
+                      onDragStart={() => setActiveDragEquipmentId(equipment.id)}
+                      onDragEnd={() => setActiveDragEquipmentId(null)}
                       className="cursor-grab rounded-lg border border-slate-200 bg-slate-50 p-3 active:cursor-grabbing"
                     >
                       <p className="text-sm font-semibold text-slate-900">
@@ -982,12 +787,11 @@ export default function Page() {
                           weekday: "short",
                         })}
                       </p>
-                    </DraggableEquipmentCard>
+                    </div>
                   ))}
                 </div>
               )}
             </div>
-            </PlannerDropPool>
           </aside>
 
           <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1084,8 +888,11 @@ export default function Page() {
                   activeDragEquipmentId={activeDragEquipmentId}
                   activeDragScheduleId={activeDragScheduleId}
                   pulseTaskId={pulseTaskId}
+                  onDrop={handleDrop}
                   onPlannedClick={handlePlannedCardClick}
-                  onEditTask={handleTaskCardEdit}
+                  onTaskDoubleClick={handleTaskCardDoubleClick}
+                  onScheduleDragStart={handleScheduleDragStart}
+                  onScheduleDragEnd={handleScheduleDragEnd}
                 />
               ))}
             </div>
@@ -1191,16 +998,8 @@ export default function Page() {
             </div>
           </div>
         ) : null}
-        </div>
-      </main>
-      <DragOverlay dropAnimation={null}>
-        {dragOverlayLabel ? (
-          <div className="pointer-events-none max-w-[min(90vw,20rem)] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 shadow-lg">
-            {dragOverlayLabel}
-          </div>
-        ) : null}
-      </DragOverlay>
-    </DndContext>
+      </div>
+    </main>
   );
 }
 
@@ -1209,78 +1008,61 @@ function SlotScheduleCard({
   equipment,
   pulseTaskId,
   onPlannedClick,
-  onEditTask,
-  scheduleDragDisabled,
+  onTaskDoubleClick,
+  onScheduleDragStart,
+  onScheduleDragEnd,
 }: {
   task: ScheduledTask;
   equipment: Equipment;
   pulseTaskId: number | null;
   onPlannedClick: (task: ScheduledTask) => void;
-  onEditTask: (task: ScheduledTask) => void;
-  scheduleDragDisabled?: boolean;
+  onTaskDoubleClick: (task: ScheduledTask) => void;
+  onScheduleDragStart: (scheduleId: number) => void;
+  onScheduleDragEnd: () => void;
 }) {
-  const borderClass =
-    pulseTaskId === task.id
-      ? "border-sky-400 bg-sky-50 shadow-md ring-2 ring-sky-400/90"
-      : task.status === "done"
-        ? "border-emerald-300 bg-emerald-100"
-        : "border-amber-200 bg-amber-50";
-
   return (
-    <div className={`flex gap-2 rounded border p-2 select-none ${borderClass}`}>
-      <ScheduleDragHandle scheduleId={task.id} disabled={scheduleDragDisabled} />
-      <div
-        className={`min-w-0 flex-1 touch-manipulation ${
-          task.status === "planned" ? "cursor-pointer" : ""
-        }`}
-        onClick={() => {
-          if (task.status === "planned") {
-            onPlannedClick(task);
-          }
-        }}
-        role={task.status === "planned" ? "button" : undefined}
-        tabIndex={task.status === "planned" ? 0 : undefined}
-        onKeyDown={(e) => {
-          if (task.status !== "planned") return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onPlannedClick(task);
-          }
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <p className="text-xs font-semibold text-slate-900">{equipment.name}</p>
-          {task.status === "done" ? (
-            <button
-              type="button"
-              className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-2 text-[10px] font-semibold leading-none text-white hover:bg-emerald-700 sm:py-1.5"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onEditTask(task);
-              }}
-            >
-              編集
-            </button>
-          ) : null}
-        </div>
-        <p className="mt-1 text-[11px] text-slate-700">{equipment.taskType}</p>
-        {task.status === "done" && task.doneAt ? (
-          <>
-            <div className="mt-1.5 rounded bg-white/70 p-1.5 text-[11px] text-emerald-900">
-              <p>実行済み: {formatDoneAtDisplay(task.doneAt)}</p>
-              <p>
-                実施者:{" "}
-                {task.doneByMemberNames || task.doneByMember?.name || "（未登録）"}
-              </p>
-              {task.note ? <p>メモ: {task.note}</p> : null}
-            </div>
-            <p className="mt-1 text-[10px] text-emerald-900/75">「編集」で班員・メモを変更</p>
-          </>
-        ) : (
-          <p className="mt-1.5 text-[10px] leading-snug text-amber-900/80">タップで実行済み</p>
-        )}
-      </div>
+    <div
+      role="presentation"
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", `schedule:${task.id}`);
+        e.dataTransfer.effectAllowed = "move";
+        onScheduleDragStart(task.id);
+      }}
+      onDragEnd={() => onScheduleDragEnd()}
+      onClick={() => {
+        if (task.status === "planned") {
+          onPlannedClick(task);
+        }
+      }}
+      onDoubleClick={() => onTaskDoubleClick(task)}
+      className={`cursor-grab select-none rounded border p-2 active:cursor-grabbing ${
+        pulseTaskId === task.id
+          ? "border-sky-400 bg-sky-50 shadow-md ring-2 ring-sky-400/90"
+          : task.status === "done"
+            ? "border-emerald-300 bg-emerald-100"
+            : "border-amber-200 bg-amber-50"
+      }`}
+    >
+      <p className="text-xs font-semibold text-slate-900">{equipment.name}</p>
+      <p className="mt-1 text-[11px] text-slate-700">{equipment.taskType}</p>
+      {task.status === "done" && task.doneAt ? (
+        <>
+          <div className="mt-1.5 rounded bg-white/70 p-1.5 text-[11px] text-emerald-900">
+            <p>実行済み: {formatDoneAtDisplay(task.doneAt)}</p>
+            <p>
+              実施者:{" "}
+              {task.doneByMemberNames || task.doneByMember?.name || "（未登録）"}
+            </p>
+            {task.note ? <p>メモ: {task.note}</p> : null}
+          </div>
+          <p className="mt-1 text-[10px] text-emerald-900/75">
+            ダブルクリックで班員・メモを編集
+          </p>
+        </>
+      ) : (
+        <p className="mt-1.5 text-[10px] leading-snug text-amber-900/80">タップで実行済み</p>
+      )}
     </div>
   );
 }
@@ -1293,8 +1075,11 @@ function TimeSlotRow({
   activeDragEquipmentId,
   activeDragScheduleId,
   pulseTaskId,
+  onDrop,
   onPlannedClick,
-  onEditTask,
+  onTaskDoubleClick,
+  onScheduleDragStart,
+  onScheduleDragEnd,
 }: {
   slot: string;
   days: readonly string[];
@@ -1303,8 +1088,11 @@ function TimeSlotRow({
   activeDragEquipmentId: number | null;
   activeDragScheduleId: number | null;
   pulseTaskId: number | null;
+  onDrop: (day: string, slot: string) => void;
   onPlannedClick: (task: ScheduledTask) => void;
-  onEditTask: (task: ScheduledTask) => void;
+  onTaskDoubleClick: (task: ScheduledTask) => void;
+  onScheduleDragStart: (scheduleId: number) => void;
+  onScheduleDragEnd: () => void;
 }) {
   const [expandedCell, setExpandedCell] = useState<{ day: string; slot: string } | null>(null);
   const [popoverPos, setPopoverPos] = useState<{
@@ -1350,28 +1138,19 @@ function TimeSlotRow({
   useEffect(() => {
     if (!expandedCell) return;
     const key = makeCellKey(expandedCell.day);
-    const targetOutside = (t: Node) => {
-      if (popoverRef.current?.contains(t)) return false;
-      if (anchorRefs.current.get(key)?.contains(t)) return false;
-      return true;
-    };
     const onDocMouseDown = (e: MouseEvent) => {
-      if (!targetOutside(e.target as Node)) return;
-      setExpandedCell(null);
-    };
-    const onDocPointerDown = (e: PointerEvent) => {
-      if (!targetOutside(e.target as Node)) return;
+      const t = e.target as Node;
+      if (popoverRef.current?.contains(t)) return;
+      if (anchorRefs.current.get(key)?.contains(t)) return;
       setExpandedCell(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setExpandedCell(null);
     };
     document.addEventListener("mousedown", onDocMouseDown);
-    document.addEventListener("pointerdown", onDocPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onDocMouseDown);
-      document.removeEventListener("pointerdown", onDocPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [expandedCell, makeCellKey]);
@@ -1390,12 +1169,12 @@ function TimeSlotRow({
       );
   }, [expandedCell, equipmentById, scheduledTasks]);
 
-  const handleEditFromPopover = useCallback(
+  const handleTaskDoubleClick = useCallback(
     (task: ScheduledTask) => {
       setExpandedCell(null);
-      onEditTask(task);
+      onTaskDoubleClick(task);
     },
-    [onEditTask],
+    [onTaskDoubleClick],
   );
 
   const expandedPopover =
@@ -1442,7 +1221,9 @@ function TimeSlotRow({
                   equipment={equipment}
                   pulseTaskId={pulseTaskId}
                   onPlannedClick={onPlannedClick}
-                  onEditTask={handleEditFromPopover}
+                  onTaskDoubleClick={handleTaskDoubleClick}
+                  onScheduleDragStart={onScheduleDragStart}
+                  onScheduleDragEnd={onScheduleDragEnd}
                 />
               ))}
             </div>
@@ -1472,15 +1253,19 @@ function TimeSlotRow({
           );
 
         const ck = makeCellKey(day);
-        const popoverOpenHere = expandedCell?.day === day && expandedCell?.slot === slot;
 
         return (
-          <DroppableTimeCell
+          <div
             key={`${day}-${slot}`}
-            day={day}
-            slot={slot}
-            activeDragEquipmentId={activeDragEquipmentId}
-            activeDragScheduleId={activeDragScheduleId}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={() => onDrop(day, slot)}
+            className={`relative min-h-28 rounded-md border p-2 transition ${
+              activeDragEquipmentId
+                ? "border-blue-300 bg-blue-50"
+                : activeDragScheduleId
+                  ? "border-violet-200 bg-violet-50/60"
+                  : "border-slate-200 bg-white"
+            }`}
           >
             {tasksWithEquipment.length === 1 ? (
               <SlotScheduleCard
@@ -1488,7 +1273,9 @@ function TimeSlotRow({
                 equipment={tasksWithEquipment[0].equipment}
                 pulseTaskId={pulseTaskId}
                 onPlannedClick={onPlannedClick}
-                onEditTask={onEditTask}
+                onTaskDoubleClick={handleTaskDoubleClick}
+                onScheduleDragStart={onScheduleDragStart}
+                onScheduleDragEnd={onScheduleDragEnd}
               />
             ) : tasksWithEquipment.length > 1 ? (
               <div
@@ -1514,18 +1301,30 @@ function TimeSlotRow({
                 className="flex min-h-[4.5rem] cursor-pointer flex-col gap-1 rounded-md border border-transparent px-0.5 py-0.5 text-left outline-none hover:border-slate-200 hover:bg-slate-50/80 focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 <p className="text-center text-[10px] text-slate-400">
-                  {tasksWithEquipment.length} 件（タップで一覧）
+                  {tasksWithEquipment.length} 件
                 </p>
                 <div className="flex flex-col gap-1">
                   {tasksWithEquipment.map(({ task, equipment }) => (
                     <div
                       key={task.id}
-                      className="flex items-center gap-2 rounded border border-slate-200/70 bg-slate-50/80 px-1 py-1"
+                      className="flex items-center gap-1.5 rounded border border-slate-200/70 bg-slate-50/80 px-1.5 py-1"
                     >
-                      <ScheduleDragHandle
-                        scheduleId={task.id}
-                        disabled={popoverOpenHere}
-                      />
+                      <span
+                        data-drag-handle
+                        role="presentation"
+                        draggable
+                        title="ドラッグで枠を移動"
+                        className="shrink-0 cursor-grab select-none rounded px-0.5 text-xs leading-none text-slate-400 hover:bg-slate-200/70 active:cursor-grabbing"
+                        onClick={(e) => e.stopPropagation()}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("text/plain", `schedule:${task.id}`);
+                          e.dataTransfer.effectAllowed = "move";
+                          onScheduleDragStart(task.id);
+                        }}
+                        onDragEnd={() => onScheduleDragEnd()}
+                      >
+                        ⋮⋮
+                      </span>
                       <span className="min-w-0 flex-1 truncate text-[11px] text-slate-500">
                         <span className="font-medium text-slate-600">{equipment.name}</span>
                         <span className="text-slate-400"> · </span>
@@ -1549,7 +1348,7 @@ function TimeSlotRow({
                 {activeDragEquipmentId ? "ここにドロップ" : "未割り当て"}
               </p>
             )}
-          </DroppableTimeCell>
+          </div>
         );
       })}
     </>
