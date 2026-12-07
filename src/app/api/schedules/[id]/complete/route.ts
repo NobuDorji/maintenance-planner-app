@@ -1,4 +1,5 @@
 import { addDays } from "@/lib/date";
+import { addOperatingDays, dateKey } from "@/lib/operatingDays";
 import { prisma } from "@/lib/prisma";
 
 export async function PATCH(
@@ -40,7 +41,22 @@ export async function PATCH(
     });
     if (!equipment) return doneAt;
 
-    const expectedDueAt = addDays(new Date(equipment.lastDoneAt), equipment.cycleDays);
+    const nonOperatingDays = await tx.nonOperatingDay.findMany({
+      where: { date: { gte: new Date(equipment.lastDoneAt) } },
+      select: { date: true },
+    });
+    const operatingDays = await tx.operatingDay.findMany({
+      where: { date: { gte: new Date(equipment.lastDoneAt) } },
+      select: { date: true },
+    });
+    const nonOperatingDateKeys = new Set(nonOperatingDays.map((row) => dateKey(row.date)));
+    const operatingOverrideDateKeys = new Set(operatingDays.map((row) => dateKey(row.date)));
+    const expectedDueAt = addOperatingDays(
+      new Date(equipment.lastDoneAt),
+      equipment.cycleDays,
+      nonOperatingDateKeys,
+      operatingOverrideDateKeys,
+    );
     // 前倒し実行（まだ次回期限前）の場合は、次回期限日を実績日に繰り上げて
     // 「次週分を消化した」扱いにする。
     return doneAt < expectedDueAt ? expectedDueAt : doneAt;

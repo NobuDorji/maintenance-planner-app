@@ -1,8 +1,9 @@
 "use client";
 
-import Link from "next/link";
+import { AppBrandHeader } from "@/components/AppBrandHeader";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,14 +16,28 @@ type Equipment = {
   location: string;
   taskType: string;
   cycleDays: number;
+  scheduleType: "interval_days" | "times_per_week";
+  timesPerWeek: number | null;
   lastDoneAt: string;
 };
 
-const emptyForm = {
+type FormState = {
+  name: string;
+  location: string;
+  taskType: string;
+  scheduleType: "interval_days" | "times_per_week";
+  cycleDays: string;
+  timesPerWeek: string;
+  lastDoneAt: string;
+};
+
+const emptyForm: FormState = {
   name: "",
   location: "",
   taskType: "",
-  cycleDays: 7,
+  scheduleType: "interval_days",
+  cycleDays: "7",
+  timesPerWeek: "2",
   lastDoneAt: "",
 };
 
@@ -75,6 +90,75 @@ function uniqueSorted(values: Iterable<string>) {
 
 type SuggestField = "name" | "location" | "taskType";
 
+function formatLastDoneAtShort(iso: string) {
+  return new Date(iso).toLocaleDateString("ja-JP", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+  });
+}
+
+function EquipmentItemCard({
+  item,
+  deleting,
+  onEdit,
+  onDelete,
+}: {
+  item: Equipment;
+  deleting: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <article
+      className={`rounded-lg border p-3 transition-[background-color,box-shadow] duration-300 ${
+        deleting
+          ? "border-rose-300 bg-rose-50 shadow-[inset_0_0_0_2px_rgba(244,63,94,0.35)]"
+          : "border-slate-200 bg-slate-50/80"
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="min-w-0 flex-1 text-base font-bold leading-snug text-slate-900">
+          {item.taskType}
+        </h3>
+        <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+          {item.location}
+        </span>
+      </div>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs text-slate-700">
+        <dt className="text-slate-500">設備</dt>
+        <dd className="min-w-0 break-words">{item.name}</dd>
+        <dt className="text-slate-500">周期</dt>
+        <dd>
+          {item.scheduleType === "times_per_week"
+            ? `週 ${item.timesPerWeek ?? 1} 回`
+            : `${item.cycleDays} 日`}
+        </dd>
+        <dt className="text-slate-500">前回実施</dt>
+        <dd>{formatLastDoneAtShort(item.lastDoneAt)}</dd>
+      </dl>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={onEdit}
+          className="rounded bg-white px-3 py-2 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+        >
+          編集
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          disabled={deleting}
+          className="rounded bg-white px-3 py-2 text-xs font-medium text-rose-700 ring-1 ring-rose-300 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          削除
+        </button>
+      </div>
+    </article>
+  );
+}
+
 const fieldClearButtonClass =
   "absolute right-1 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-base leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-700";
 
@@ -115,7 +199,7 @@ function FormSuggestInput({
   const showClear = value.trim() !== "";
 
   return (
-    <div className="relative">
+    <div className="relative min-w-0">
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -124,7 +208,7 @@ function FormSuggestInput({
         onBlur={onSuggestBlurSchedule}
         placeholder={placeholder}
         autoComplete="off"
-        className="w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800 placeholder:text-slate-500"
+        className="box-border w-full min-w-0 max-w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800 placeholder:text-slate-500"
       />
       {showClear ? (
         <button
@@ -169,11 +253,12 @@ export default function MaintenanceItemsPage() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
-  const [selectedLocationTab, setSelectedLocationTab] = useState<string>("ALL");
+  const [selectedTaskTypeTab, setSelectedTaskTypeTab] = useState<string>("ALL");
   const [submitPulse, setSubmitPulse] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [suggestField, setSuggestField] = useState<SuggestField | null>(null);
   const [storedSuggestions, setStoredSuggestions] = useState<StoredSuggestions>(emptyStored);
+  const formSectionRef = useRef<HTMLElement>(null);
   const formFieldsRowRef = useRef<HTMLDivElement>(null);
   const suggestCloseTimerRef = useRef<number | null>(null);
 
@@ -265,6 +350,11 @@ export default function MaintenanceItemsPage() {
     return () => window.clearTimeout(id);
   }, [submitPulse]);
 
+  useLayoutEffect(() => {
+    if (editingId == null) return;
+    formSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editingId]);
+
   const resetForm = () => {
     setForm(emptyForm);
     setEditingId(null);
@@ -272,12 +362,25 @@ export default function MaintenanceItemsPage() {
 
   const submit = async () => {
     if (!form.name.trim() || !form.location.trim() || !form.taskType.trim()) return;
+    const cycleDays = Number(form.cycleDays);
+    const timesPerWeek = Number(form.timesPerWeek);
+    if (form.scheduleType === "interval_days") {
+      if (!Number.isFinite(cycleDays) || cycleDays < 1) {
+        setErrorMessage("周期は1以上の数字を入力してください。");
+        return;
+      }
+    } else if (!Number.isFinite(timesPerWeek) || timesPerWeek < 1) {
+      setErrorMessage("週回数は1以上の数字を入力してください。");
+      return;
+    }
 
     const payload = {
       name: form.name.trim(),
       location: form.location.trim(),
       taskType: form.taskType.trim(),
-      cycleDays: Number(form.cycleDays),
+      scheduleType: form.scheduleType,
+      cycleDays: form.scheduleType === "interval_days" ? cycleDays : 7,
+      timesPerWeek: form.scheduleType === "times_per_week" ? timesPerWeek : undefined,
       lastDoneAt: form.lastDoneAt ? new Date(form.lastDoneAt).toISOString() : undefined,
     };
 
@@ -327,7 +430,9 @@ export default function MaintenanceItemsPage() {
       name: item.name,
       location: item.location,
       taskType: item.taskType,
-      cycleDays: item.cycleDays,
+      scheduleType: item.scheduleType,
+      cycleDays: String(item.cycleDays),
+      timesPerWeek: String(item.timesPerWeek ?? 2),
       lastDoneAt: item.lastDoneAt.slice(0, 10),
     });
   };
@@ -373,29 +478,19 @@ export default function MaintenanceItemsPage() {
     [equipment, storedSuggestions.taskTypes],
   );
 
-  const locationTabs = Array.from(new Set(equipment.map((item) => item.location)));
+  const taskTypeTabs = Array.from(new Set(equipment.map((item) => item.taskType)));
   const filteredEquipment =
-    selectedLocationTab === "ALL"
+    selectedTaskTypeTab === "ALL"
       ? equipment
-      : equipment.filter((item) => item.location === selectedLocationTab);
+      : equipment.filter((item) => item.taskType === selectedTaskTypeTab);
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-7xl space-y-4">
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">メンテ項目設定</h1>
-            <p className="text-sm text-slate-600">
-              項目名・工程・作業内容・実行期限（周期）を設定できます。
-            </p>
-          </div>
-          <Link
-            href="/"
-            className="rounded bg-slate-700 px-3 py-2 text-sm text-white hover:bg-slate-800"
-          >
-            計画画面へ戻る
-          </Link>
-        </header>
+    <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+      <div className="mx-auto min-w-0 max-w-7xl space-y-4">
+        <AppBrandHeader
+          pageTitle="メンテ項目設定"
+          description="設備名・工程・作業名・実行期限（周期）を設定できます。"
+        />
 
         {errorMessage ? (
           <p className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
@@ -404,7 +499,8 @@ export default function MaintenanceItemsPage() {
         ) : null}
 
         <section
-          className={`rounded-xl border bg-white p-4 shadow-sm transition-[box-shadow,background-color,border-color] duration-300 ${
+          ref={formSectionRef}
+          className={`scroll-mt-24 min-w-0 overflow-hidden rounded-xl border bg-white p-4 shadow-sm transition-[box-shadow,background-color,border-color] duration-300 ${
             submitPulse
               ? "border-sky-300 bg-sky-50 shadow-md ring-2 ring-sky-300/80"
               : "border-slate-200"
@@ -413,15 +509,13 @@ export default function MaintenanceItemsPage() {
           <h2 className="mb-3 text-lg font-semibold text-slate-900">
             {editingId ? "メンテ項目を編集" : "メンテ項目を追加"}
           </h2>
-          <p className="mb-2 text-[11px] text-slate-500">
-            項目名・工程・作業は、フォーカスすると過去に使った候補が下に出ます（クリックで入力）。
-          </p>
-          <div ref={formFieldsRowRef} className="grid gap-2 md:grid-cols-5">
+          <div ref={formFieldsRowRef} className="min-w-0 space-y-2">
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-4">
             <FormSuggestInput
               value={form.name}
               onChange={(name) => setForm((prev) => ({ ...prev, name }))}
               onKeyDown={handleFormFieldArrowNav}
-              placeholder="項目名（例: CCロボット）"
+              placeholder="設備名（例: CCロボット）"
               candidates={nameCandidates}
               panelOpen={suggestField === "name"}
               onSuggestFocus={() => openSuggest("name")}
@@ -462,43 +556,81 @@ export default function MaintenanceItemsPage() {
                 setSuggestField(null);
               }}
             />
-            <div className="relative">
-              <input
-                type="number"
-                min={1}
-                value={form.cycleDays}
+            <div className="relative min-w-0">
+              <select
+                value={form.scheduleType}
                 onChange={(event) =>
-                  setForm((prev) => ({ ...prev, cycleDays: Number(event.target.value) }))
+                  setForm((prev) => ({
+                    ...prev,
+                    scheduleType: event.target.value as "interval_days" | "times_per_week",
+                  }))
+                }
+                className="box-border w-full min-w-0 max-w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800"
+              >
+                <option value="interval_days">日数周期</option>
+                <option value="times_per_week">週回数</option>
+              </select>
+            </div>
+            <div className="relative min-w-0">
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={form.scheduleType === "interval_days" ? form.cycleDays : form.timesPerWeek}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    [form.scheduleType === "interval_days" ? "cycleDays" : "timesPerWeek"]:
+                      event.target.value
+                      .replace(/[^\d]/g, "")
+                      .replace(/^0+(?=\d)/, ""),
+                  }))
                 }
                 onKeyDown={handleFormFieldArrowNav}
-                placeholder="周期(日)"
-                className="w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800 placeholder:text-slate-500"
+                placeholder={form.scheduleType === "interval_days" ? "周期(日)" : "週回数"}
+                className="box-border w-full min-w-0 max-w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800 placeholder:text-slate-500"
               />
-              {form.cycleDays !== emptyForm.cycleDays ? (
+              {(form.scheduleType === "interval_days"
+                ? form.cycleDays !== emptyForm.cycleDays
+                : form.timesPerWeek !== emptyForm.timesPerWeek) ? (
                 <button
                   type="button"
                   tabIndex={-1}
-                  title="周期を初期値に戻す"
-                  aria-label="周期を初期値に戻す"
+                  title={form.scheduleType === "interval_days" ? "周期を初期値に戻す" : "週回数を初期値に戻す"}
+                  aria-label={form.scheduleType === "interval_days" ? "周期を初期値に戻す" : "週回数を初期値に戻す"}
                   className={fieldClearButtonClass}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() =>
-                    setForm((prev) => ({ ...prev, cycleDays: emptyForm.cycleDays }))
+                    setForm((prev) => ({
+                      ...prev,
+                      ...(form.scheduleType === "interval_days"
+                        ? { cycleDays: emptyForm.cycleDays }
+                        : { timesPerWeek: emptyForm.timesPerWeek }),
+                    }))
                   }
                 >
                   ×
                 </button>
               ) : null}
             </div>
-            <div className="relative">
+          </div>
+          <div className="min-w-0">
+            <label
+              htmlFor="maintenance-last-done-at"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              前回実施日
+            </label>
+            <div className="relative w-full max-w-[11.5rem] min-w-0">
               <input
+                id="maintenance-last-done-at"
                 type="date"
                 value={form.lastDoneAt}
                 onChange={(event) =>
                   setForm((prev) => ({ ...prev, lastDoneAt: event.target.value }))
                 }
                 onKeyDown={handleFormFieldArrowNav}
-                className="w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800"
+                className="box-border w-full min-w-0 max-w-full rounded border border-slate-300 bg-white py-2 pl-2 pr-9 text-sm text-slate-800"
               />
               {form.lastDoneAt !== "" ? (
                 <button
@@ -514,6 +646,7 @@ export default function MaintenanceItemsPage() {
                 </button>
               ) : null}
             </div>
+          </div>
           </div>
           <div className="mt-3 flex gap-2">
             <button
@@ -538,93 +671,124 @@ export default function MaintenanceItemsPage() {
           </div>
         </section>
 
-        <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <section className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-200 bg-slate-50 p-3">
+            <p className="mb-2 text-[11px] font-medium text-slate-500">作業名で絞り込み</p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedLocationTab("ALL")}
+                onClick={() => setSelectedTaskTypeTab("ALL")}
                 className={`rounded px-2 py-1 text-xs ring-1 ${
-                  selectedLocationTab === "ALL"
+                  selectedTaskTypeTab === "ALL"
                     ? "bg-slate-700 text-white ring-slate-700"
                     : "bg-white text-slate-700 ring-slate-300 hover:bg-slate-50"
                 }`}
               >
                 すべて
               </button>
-              {locationTabs.map((location) => (
+              {taskTypeTabs.map((taskType) => (
                 <button
-                  key={location}
+                  key={taskType}
                   type="button"
-                  onClick={() => setSelectedLocationTab(location)}
+                  onClick={() => setSelectedTaskTypeTab(taskType)}
                   className={`rounded px-2 py-1 text-xs ring-1 ${
-                    selectedLocationTab === location
+                    selectedTaskTypeTab === taskType
                       ? "bg-slate-700 text-white ring-slate-700"
                       : "bg-white text-slate-700 ring-slate-300 hover:bg-slate-50"
                   }`}
                 >
-                  {location}
+                  {taskType}
                 </button>
               ))}
             </div>
+            {!isLoading ? (
+              <p className="mt-2 text-xs text-slate-600">
+                表示 {filteredEquipment.length} 件
+                {selectedTaskTypeTab !== "ALL" ? ` / 全 ${equipment.length} 件` : ""}
+              </p>
+            ) : null}
           </div>
-          <table className="min-w-full text-sm text-slate-800">
-            <thead className="bg-slate-100 text-slate-900">
-              <tr>
-                <th className="px-3 py-2 text-left">項目名</th>
-                <th className="px-3 py-2 text-left">作業内容</th>
-                <th className="px-3 py-2 text-left">周期(日)</th>
-                <th className="px-3 py-2 text-left">前回実施日</th>
-                <th className="px-3 py-2 text-left">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading ? (
-                <tr>
-                  <td className="px-3 py-2 text-slate-600" colSpan={5}>
-                    読み込み中...
-                  </td>
-                </tr>
-              ) : (
-                filteredEquipment.map((item) => (
-                  <tr
-                    key={item.id}
-                    className={`border-t transition-[background-color,box-shadow] duration-300 ${
-                      deletingId === item.id
-                        ? "border-rose-300 bg-rose-50 shadow-[inset_0_0_0_2px_rgba(244,63,94,0.35)]"
-                        : "border-slate-200"
-                    }`}
-                  >
-                    <td className="px-3 py-2">{item.name}</td>
-                    <td className="px-3 py-2">{item.taskType}</td>
-                    <td className="px-3 py-2">{item.cycleDays}</td>
-                    <td className="px-3 py-2">
-                      {new Date(item.lastDoneAt).toLocaleDateString("ja-JP")}
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => beginEdit(item)}
-                          className="rounded bg-white px-2 py-1 text-xs text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
-                        >
-                          編集
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => remove(item.id)}
-                          disabled={deletingId === item.id}
-                          className="rounded bg-white px-2 py-1 text-xs text-rose-700 ring-1 ring-rose-300 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          削除
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+
+          {isLoading ? (
+            <p className="p-4 text-sm text-slate-600">読み込み中...</p>
+          ) : filteredEquipment.length === 0 ? (
+            <p className="p-4 text-sm text-slate-600">
+              {equipment.length === 0
+                ? "メンテ項目がまだありません。"
+                : "選択した作業名の項目はありません。"}
+            </p>
+          ) : (
+            <>
+              <ul className="flex flex-col gap-3 p-3 md:hidden">
+                {filteredEquipment.map((item) => (
+                  <li key={item.id}>
+                    <EquipmentItemCard
+                      item={item}
+                      deleting={deletingId === item.id}
+                      onEdit={() => beginEdit(item)}
+                      onDelete={() => remove(item.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+
+              <div className="hidden overflow-x-auto md:block">
+                <table className="min-w-full text-sm text-slate-800">
+                  <thead className="bg-slate-100 text-slate-900">
+                    <tr>
+                      <th className="px-3 py-2 text-left">作業名</th>
+                      <th className="px-3 py-2 text-left">設備名</th>
+                      <th className="px-3 py-2 text-left">周期</th>
+                      <th className="px-3 py-2 text-left">前回実施日</th>
+                      <th className="px-3 py-2 text-left">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredEquipment.map((item) => (
+                      <tr
+                        key={item.id}
+                        className={`border-t transition-[background-color,box-shadow] duration-300 ${
+                          deletingId === item.id
+                            ? "border-rose-300 bg-rose-50 shadow-[inset_0_0_0_2px_rgba(244,63,94,0.35)]"
+                            : "border-slate-200"
+                        }`}
+                      >
+                        <td className="px-3 py-2 font-semibold text-slate-900">{item.taskType}</td>
+                        <td className="px-3 py-2">{item.name}</td>
+                        <td className="px-3 py-2">
+                          {item.scheduleType === "times_per_week"
+                            ? `週 ${item.timesPerWeek ?? 1} 回`
+                            : `${item.cycleDays} 日`}
+                        </td>
+                        <td className="px-3 py-2">
+                          {new Date(item.lastDoneAt).toLocaleDateString("ja-JP")}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => beginEdit(item)}
+                              className="rounded bg-white px-2 py-1 text-xs text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+                            >
+                              編集
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => remove(item.id)}
+                              disabled={deletingId === item.id}
+                              className="rounded bg-white px-2 py-1 text-xs text-rose-700 ring-1 ring-rose-300 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              削除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </section>
       </div>
     </main>

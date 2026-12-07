@@ -21,11 +21,25 @@ model Equipment {
   taskType   String
   cycleLabel String
   cycleDays  Int
+  scheduleType String          @default("interval_days")
+  timesPerWeek Int?
   lastDoneAt DateTime
   isActive   Boolean           @default(true)
   createdAt  DateTime          @default(now())
   updatedAt  DateTime          @updatedAt
   plans      MaintenancePlan[]
+}
+
+model NonOperatingDay {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @unique
+  createdAt DateTime @default(now())
+}
+
+model OperatingDay {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @unique
+  createdAt DateTime @default(now())
 }
 
 model MaintenancePlan {

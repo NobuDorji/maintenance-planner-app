@@ -9,8 +9,11 @@ import {
   useState,
   type DragEvent,
 } from "react";
-import Link from "next/link";
 import { createPortal } from "react-dom";
+import { AiPlannerPanel } from "@/components/AiPlannerPanel";
+import { AppBrandHeader } from "@/components/AppBrandHeader";
+import { DEFAULT_TIME_SLOT, TIME_SLOTS, type TimeSlot } from "@/lib/timeSlots";
+import { dateKey } from "@/lib/operatingDays";
 
 type Equipment = {
   id: number;
@@ -18,7 +21,16 @@ type Equipment = {
   location: string;
   taskType: string;
   cycleLabel: string;
+  cycleDays: number;
+  scheduleType: "interval_days" | "times_per_week";
+  timesPerWeek: number | null;
   lastDoneAt: string;
+};
+
+type UnscheduledEquipment = {
+  equipment: Equipment;
+  requestIndex: number;
+  requestTotal: number;
 };
 
 type TeamMember = {
@@ -40,9 +52,59 @@ type ScheduledTask = {
   note: string;
 };
 
-const DAYS = ["月", "火", "水", "木", "金"] as const;
-const TIME_SLOTS = ["08:00", "10:00", "13:00", "15:00"] as const;
+const DAYS = ["月", "火", "水", "木", "金", "土"] as const;
+type DayLabel = (typeof DAYS)[number];
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const JS_WEEKDAY_TO_DAY: Record<number, DayLabel | null> = {
+  0: null,
+  1: "月",
+  2: "火",
+  3: "水",
+  4: "木",
+  5: "金",
+  6: "土",
+};
+
+const getDayLabelForDate = (date: Date): DayLabel | null =>
+  JS_WEEKDAY_TO_DAY[date.getDay()] ?? null;
+
+const getDateForWeekDay = (weekStart: Date, day: DayLabel) => {
+  const idx = DAYS.indexOf(day);
+  return new Date(weekStart.getTime() + idx * DAY_MS);
+};
+
+const formatSelectedDayLabel = (weekStart: Date, day: DayLabel) =>
+  getDateForWeekDay(weekStart, day).toLocaleDateString("ja-JP", {
+    month: "numeric",
+    day: "numeric",
+    weekday: "short",
+  });
+
+/** 作業名ごとに左アクセント色を固定（長いリストの区切り用） */
+const TASK_TYPE_BORDER_ACCENTS = [
+  "border-l-blue-500",
+  "border-l-violet-500",
+  "border-l-teal-500",
+  "border-l-orange-500",
+  "border-l-rose-500",
+  "border-l-indigo-500",
+] as const;
+
+const taskTypeAccentBorder = (taskType: string) => {
+  let hash = 0;
+  for (let i = 0; i < taskType.length; i += 1) {
+    hash = (hash + taskType.charCodeAt(i)) % TASK_TYPE_BORDER_ACCENTS.length;
+  }
+  return TASK_TYPE_BORDER_ACCENTS[hash];
+};
+
+/** 縦スクロールのリストでカード境界をはっきりさせる */
+const listCardStripeBg = (index: number) =>
+  index % 2 === 0 ? "bg-white" : "bg-slate-50";
+
+const getSlotAnchorId = (day: string, slot: string, mode: "day" | "week") =>
+  `slot-anchor-${mode}-${day}-${slot.replace(/[^a-zA-Z0-9]/g, "-")}`;
 
 const getWeekStart = (date: Date) => {
   const base = new Date(date);
@@ -136,6 +198,28 @@ export default function Page() {
   const [forwardSchedules, setForwardSchedules] = useState<ScheduledTask[]>([]);
   const [forwardLoading, setForwardLoading] = useState(false);
   const [forwardError, setForwardError] = useState("");
+  const [planTargetEquipmentId, setPlanTargetEquipmentId] = useState<number | null>(null);
+  const [planDayInput, setPlanDayInput] = useState<(typeof DAYS)[number]>(DAYS[0]);
+  const [planSlotInput, setPlanSlotInput] = useState<TimeSlot>(DEFAULT_TIME_SLOT);
+  const [moveTargetTaskId, setMoveTargetTaskId] = useState<number | null>(null);
+  const [moveDayInput, setMoveDayInput] = useState<(typeof DAYS)[number]>(DAYS[0]);
+  const [moveSlotInput, setMoveSlotInput] = useState<TimeSlot>(DEFAULT_TIME_SLOT);
+  const [timetableView, setTimetableView] = useState<"day" | "week">("day");
+  const [selectedDay, setSelectedDay] = useState<DayLabel>(
+    () => getDayLabelForDate(new Date()) ?? DAYS[0],
+  );
+  const [nonOperatingDateKeys, setNonOperatingDateKeys] = useState<Set<string>>(new Set());
+  const [operatingOverrideDateKeys, setOperatingOverrideDateKeys] = useState<Set<string>>(
+    new Set(),
+  );
+  const [requiredCountByEquipment, setRequiredCountByEquipment] = useState<Record<number, number>>(
+    {},
+  );
+  const [bulkSettingOffDays, setBulkSettingOffDays] = useState(false);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    day: DayLabel;
+    slot: TimeSlot;
+  } | null>(null);
   const plannerInitialFetchDone = useRef(false);
 
   const forwardWeekStart = useMemo(
@@ -166,33 +250,56 @@ export default function Page() {
     [equipmentList],
   );
 
-  const scheduledEquipmentIds = new Set(
-    scheduledTasks.map((task) => task.equipmentId),
-  );
-  const unscheduledEquipments = equipmentList.filter(
-    (equipment) => !scheduledEquipmentIds.has(equipment.id),
+  const scheduledCountByEquipment = useMemo(
+    () =>
+      scheduledTasks.reduce<Record<number, number>>((acc, task) => {
+        acc[task.equipmentId] = (acc[task.equipmentId] ?? 0) + 1;
+        return acc;
+      }, {}),
+    [scheduledTasks],
   );
 
-  const scheduledEquipmentIdsForward = useMemo(
-    () => new Set(forwardSchedules.map((t) => t.equipmentId)),
-    [forwardSchedules],
-  );
-  /** 次週で期限が来る設備のうち、次週の枠にまだ入っていないもの（今週に何件入っていても表示） */
-  const unscheduledEquipmentsForward = useMemo(
-    () => forwardEquipment.filter((eq) => !scheduledEquipmentIdsForward.has(eq.id)),
-    [forwardEquipment, scheduledEquipmentIdsForward],
-  );
+  const unscheduledEquipments = useMemo(() => {
+    const rows: UnscheduledEquipment[] = [];
+    for (const equipment of equipmentList) {
+      const required = requiredCountByEquipment[equipment.id] ?? 0;
+      const planned = scheduledCountByEquipment[equipment.id] ?? 0;
+      const missing = Math.max(0, required - planned);
+      for (let i = 0; i < missing; i += 1) {
+        rows.push({ equipment, requestIndex: i + 1, requestTotal: missing });
+      }
+    }
+    return rows;
+  }, [equipmentList, requiredCountByEquipment, scheduledCountByEquipment]);
+
+  const unscheduledEquipmentsForward = useMemo(() => {
+    const scheduledForward = forwardSchedules.reduce<Record<number, number>>((acc, task) => {
+      acc[task.equipmentId] = (acc[task.equipmentId] ?? 0) + 1;
+      return acc;
+    }, {});
+    const rows: UnscheduledEquipment[] = [];
+    for (const equipment of forwardEquipment) {
+      const required =
+        equipment.scheduleType === "times_per_week" ? Math.max(1, equipment.timesPerWeek ?? 1) : 1;
+      const planned = scheduledForward[equipment.id] ?? 0;
+      const missing = Math.max(0, required - planned);
+      for (let i = 0; i < missing; i += 1) {
+        rows.push({ equipment, requestIndex: i + 1, requestTotal: missing });
+      }
+    }
+    return rows;
+  }, [forwardEquipment, forwardSchedules]);
 
   const taskTypeTabs = useMemo(() => {
     const source = advancePullInMode ? unscheduledEquipmentsForward : unscheduledEquipments;
-    return Array.from(new Set(source.map((equipment) => equipment.taskType)));
+    return Array.from(new Set(source.map((row) => row.equipment.taskType)));
   }, [advancePullInMode, unscheduledEquipments, unscheduledEquipmentsForward]);
 
   const filteredUnscheduledEquipments = useMemo(() => {
     const source = advancePullInMode ? unscheduledEquipmentsForward : unscheduledEquipments;
     return selectedTaskTypeTab === "ALL"
       ? source
-      : source.filter((equipment) => equipment.taskType === selectedTaskTypeTab);
+      : source.filter((row) => row.equipment.taskType === selectedTaskTypeTab);
   }, [
     advancePullInMode,
     unscheduledEquipments,
@@ -200,7 +307,7 @@ export default function Page() {
     selectedTaskTypeTab,
   ]);
   const doneCount = scheduledTasks.filter((task) => task.status === "done").length;
-  const totalDueCount = equipmentList.length;
+  const totalDueCount = Object.values(requiredCountByEquipment).reduce((acc, n) => acc + n, 0);
   const allPlanned = totalDueCount > 0 && unscheduledEquipments.length === 0;
   const allDone = totalDueCount > 0 && doneCount === totalDueCount;
 
@@ -222,10 +329,20 @@ export default function Page() {
       equipment: Equipment[];
       teamMembers: TeamMember[];
       schedules: ScheduledTask[];
+      requiredCountByEquipment?: Record<number, number>;
+      nonOperatingDates?: string[];
+      operatingDates?: string[];
     };
     setEquipmentList(data.equipment);
     setTeamMembers(data.teamMembers);
     setScheduledTasks(data.schedules);
+    setRequiredCountByEquipment(data.requiredCountByEquipment ?? {});
+    setNonOperatingDateKeys(
+      new Set((data.nonOperatingDates ?? []).map((iso) => dateKey(new Date(iso)))),
+    );
+    setOperatingOverrideDateKeys(
+      new Set((data.operatingDates ?? []).map((iso) => dateKey(new Date(iso)))),
+    );
   };
 
   useEffect(() => {
@@ -255,6 +372,32 @@ export default function Page() {
     })();
     return () => {
       cancelled = true;
+    };
+  }, [selectedWeekStart]);
+
+  useEffect(() => {
+    const refreshCurrentWeek = async () => {
+      if (document.visibilityState !== "visible") return;
+      setWeekRefreshing(true);
+      try {
+        await fetchPlannerData(selectedWeekStart);
+      } catch {
+        setErrorMessage("最新データの再取得に失敗しました。");
+      } finally {
+        setWeekRefreshing(false);
+      }
+    };
+    const onVisibility = () => {
+      void refreshCurrentWeek();
+    };
+    const onFocus = () => {
+      void refreshCurrentWeek();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
     };
   }, [selectedWeekStart]);
 
@@ -308,14 +451,110 @@ export default function Page() {
     return () => window.clearTimeout(id);
   }, [selectedWeekStart]);
 
-  const handleDrop = async (day: string, slot: string) => {
-    if (!activeDragEquipmentId) return;
+  useEffect(() => {
+    if (relativeWeekPhrase !== "今週") return;
+    const todayDay = getDayLabelForDate(new Date());
+    if (todayDay) setSelectedDay(todayDay);
+  }, [selectedWeekStart, relativeWeekPhrase]);
 
+  const todayDayLabel = useMemo(() => getDayLabelForDate(new Date()), []);
+  const dayDateKey = useCallback(
+    (day: DayLabel) => dateKey(getDateForWeekDay(selectedWeekStart, day)),
+    [selectedWeekStart],
+  );
+  const isDayNonOperating = useCallback(
+    (day: DayLabel) => {
+      if (day === "土") return !operatingOverrideDateKeys.has(dayDateKey(day));
+      return nonOperatingDateKeys.has(dayDateKey(day));
+    },
+    [dayDateKey, nonOperatingDateKeys, operatingOverrideDateKeys],
+  );
+
+  const toggleDayNonOperating = useCallback(
+    async (day: DayLabel) => {
+      setPendingScrollTarget(null);
+      const key = dayDateKey(day);
+      const active = !isDayNonOperating(day);
+      const date = getDateForWeekDay(selectedWeekStart, day);
+      const response = await fetch("/api/non-operating-days", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: date.toISOString(), active }),
+      });
+      if (!response.ok) {
+        setErrorMessage("非稼働日の更新に失敗しました。");
+        return;
+      }
+      setNonOperatingDateKeys((prev) => {
+        const next = new Set(prev);
+        if (active) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+      if (day === "土") {
+        setOperatingOverrideDateKeys((prev) => {
+          const next = new Set(prev);
+          if (active) next.delete(key);
+          else next.add(key);
+          return next;
+        });
+      }
+      try {
+        await fetchPlannerData(selectedWeekStart);
+      } catch {
+        setErrorMessage("非稼働日は保存しましたが、表示更新に失敗しました。");
+      }
+    },
+    [dayDateKey, isDayNonOperating, selectedWeekStart],
+  );
+
+  const setWholeWeekNonOperating = useCallback(async () => {
+    setBulkSettingOffDays(true);
+    setPendingScrollTarget(null);
+    const allOff = DAYS.every((day) => isDayNonOperating(day));
+    try {
+      await Promise.all(
+        DAYS.map((day) =>
+          fetch("/api/non-operating-days", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              date: getDateForWeekDay(selectedWeekStart, day).toISOString(),
+              // 一括解除時は平日を稼働へ戻し、土曜はデフォルト非稼働を維持
+              active: allOff ? day === "土" : true,
+            }),
+          }),
+        ),
+      );
+      await fetchPlannerData(selectedWeekStart);
+    } catch {
+      setErrorMessage("この週を一括で非稼働にする処理に失敗しました。");
+    } finally {
+      setBulkSettingOffDays(false);
+    }
+  }, [isDayNonOperating, selectedWeekStart]);
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    const mode = timetableView === "day" ? "day" : "week";
+    const anchorId = getSlotAnchorId(pendingScrollTarget.day, pendingScrollTarget.slot, mode);
+    const anchor = document.getElementById(anchorId);
+    if (!anchor) {
+      setPendingScrollTarget(null);
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      anchor.scrollIntoView({ behavior: "smooth", block: "center" });
+      setPendingScrollTarget(null);
+    });
+  }, [pendingScrollTarget, scheduledTasks, selectedDay, timetableView]);
+
+  const createSchedule = useCallback(async (equipmentId: number, day: string, slot: string) => {
     const response = await fetch("/api/schedules", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        equipmentId: activeDragEquipmentId,
+        equipmentId,
         day,
         slot,
         weekStart: selectedWeekStart.toISOString(),
@@ -330,8 +569,33 @@ export default function Page() {
 
     const data = (await response.json()) as { schedule: ScheduledTask };
     setScheduledTasks((prev) => [...prev, data.schedule]);
+    return true;
+  }, [selectedWeekStart]);
+
+  const handleDrop = async (day: string, slot: string) => {
+    if (!activeDragEquipmentId) return;
+    const ok = await createSchedule(activeDragEquipmentId, day, slot);
+    if (!ok) return;
     setActiveDragEquipmentId(null);
   };
+
+  const moveSchedule = useCallback(async (scheduleId: number, day: string, slot: string) => {
+    const response = await fetch(`/api/schedules/${scheduleId}/slot`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day, slot }),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      setErrorMessage(data.error ?? "移動に失敗しました。");
+      return false;
+    }
+    const data = (await response.json()) as { schedule: ScheduledTask };
+    setScheduledTasks((prev) =>
+      prev.map((task) => (task.id === scheduleId ? data.schedule : task)),
+    );
+    return true;
+  }, []);
 
   const removeSchedule = useCallback(async (scheduleId: number) => {
     const response = await fetch(`/api/schedules/${scheduleId}`, {
@@ -372,6 +636,26 @@ export default function Page() {
     },
     [teamMembers],
   );
+
+  const openPlanDialog = useCallback((equipmentId: number) => {
+    setPlanTargetEquipmentId(equipmentId);
+    setPlanDayInput(selectedDay);
+    setPlanSlotInput(DEFAULT_TIME_SLOT);
+  }, [selectedDay]);
+
+  const closePlanDialog = useCallback(() => {
+    setPlanTargetEquipmentId(null);
+  }, []);
+
+  const openMoveDialog = useCallback((task: ScheduledTask) => {
+    setMoveTargetTaskId(task.id);
+    setMoveDayInput((task.day as (typeof DAYS)[number]) ?? DAYS[0]);
+    setMoveSlotInput((TIME_SLOTS as readonly string[]).includes(task.slot) ? (task.slot as TimeSlot) : DEFAULT_TIME_SLOT);
+  }, []);
+
+  const closeMoveDialog = useCallback(() => {
+    setMoveTargetTaskId(null);
+  }, []);
 
   const completePlannedQuick = useCallback(async (task: ScheduledTask) => {
     setPulseTaskId(task.id);
@@ -414,17 +698,6 @@ export default function Page() {
       }, 320);
     },
     [completePlannedQuick],
-  );
-
-  const handleTaskCardDoubleClick = useCallback(
-    (task: ScheduledTask) => {
-      if (plannedTapTimerRef.current) {
-        window.clearTimeout(plannedTapTimerRef.current);
-        plannedTapTimerRef.current = null;
-      }
-      openDetailPanel(task);
-    },
-    [openDetailPanel],
   );
 
   const handleScheduleDragStart = useCallback((scheduleId: number) => {
@@ -509,6 +782,29 @@ export default function Page() {
     selectedOperatorIds,
   ]);
 
+  const savePlanDialog = useCallback(async () => {
+    if (planTargetEquipmentId == null) return;
+    const ok = await createSchedule(planTargetEquipmentId, planDayInput, planSlotInput);
+    if (!ok) return;
+    setTimetableView("day");
+    setSelectedDay(planDayInput);
+    setPendingScrollTarget({ day: planDayInput, slot: planSlotInput });
+    closePlanDialog();
+  }, [
+    closePlanDialog,
+    createSchedule,
+    planDayInput,
+    planSlotInput,
+    planTargetEquipmentId,
+  ]);
+
+  const saveMoveDialog = useCallback(async () => {
+    if (moveTargetTaskId == null) return;
+    const ok = await moveSchedule(moveTargetTaskId, moveDayInput, moveSlotInput);
+    if (!ok) return;
+    closeMoveDialog();
+  }, [closeMoveDialog, moveDayInput, moveSchedule, moveSlotInput, moveTargetTaskId]);
+
   useEffect(() => {
     return () => {
       if (plannedTapTimerRef.current) {
@@ -532,6 +828,14 @@ export default function Page() {
   );
   const detailEquipment =
     detailTask != null ? equipmentById[detailTask.equipmentId] ?? null : null;
+  const planTargetEquipment =
+    planTargetEquipmentId != null ? equipmentById[planTargetEquipmentId] ?? null : null;
+  const moveTargetTask =
+    moveTargetTaskId != null
+      ? scheduledTasks.find((task) => task.id === moveTargetTaskId) ?? null
+      : null;
+  const moveTargetEquipment =
+    moveTargetTask != null ? equipmentById[moveTargetTask.equipmentId] ?? null : null;
 
   if (isLoading) {
     return (
@@ -546,34 +850,10 @@ export default function Page() {
   return (
     <main className="min-h-screen bg-slate-50 p-6">
       <div className="mx-auto max-w-7xl space-y-4">
-        <header className="space-y-2">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <h1 className="text-2xl font-bold text-slate-900">
-              今週のメンテナンス計画
-            </h1>
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                href="/maintenance-items"
-                className="rounded bg-slate-700 px-3 py-2 text-sm text-white hover:bg-slate-800"
-              >
-                メンテ項目設定
-              </Link>
-              <Link
-                href="/members"
-                className="rounded bg-slate-700 px-3 py-2 text-sm text-white hover:bg-slate-800"
-              >
-                班員マスタ
-              </Link>
-              <Link
-                href="/history"
-                className="rounded bg-slate-700 px-3 py-2 text-sm text-white hover:bg-slate-800"
-              >
-                実行履歴
-              </Link>
-            </div>
-          </div>
-          <p className="text-sm text-slate-600">
-            {advancePullInMode ? (
+        <AppBrandHeader
+          pageTitle="今週の計画"
+          description={
+            advancePullInMode ? (
               <>
                 <span className="rounded-md bg-sky-100 px-1.5 py-0.5 font-semibold text-sky-800">
                   前倒し
@@ -581,10 +861,11 @@ export default function Page() {
                 ：青色のカードは次週で期限が来る項目です。今週に既に計画があっても表示されます（別の日時枠へドラッグして、さらに来週分を前倒しできます）。
               </>
             ) : (
-              "未計画のカードを右の枠へドラッグして計画"
-            )}
-          </p>
-          <div className="flex gap-2 pt-1 text-xs">
+            ""
+            )
+          }
+        >
+          <div className="flex flex-wrap gap-2 text-xs">
             <span className="rounded-full bg-blue-100 px-3 py-1 font-medium text-blue-800">
               計画済み {scheduledTasks.length} 件
             </span>
@@ -597,7 +878,18 @@ export default function Page() {
               {errorMessage}
             </p>
           ) : null}
-        </header>
+        </AppBrandHeader>
+
+        <AiPlannerPanel
+          weekStartIso={selectedWeekStart.toISOString()}
+          onApplied={async () => {
+            try {
+              await fetchPlannerData(selectedWeekStart);
+            } catch {
+              setErrorMessage("AI提案の反映後、表示の更新に失敗しました。");
+            }
+          }}
+        />
 
         <section className="grid gap-6 lg:grid-cols-[340px_1fr]">
           <aside
@@ -609,7 +901,7 @@ export default function Page() {
             onDragOver={handleDragOverUnscheduled}
             onDrop={handleDropOnUnscheduled}
           >
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="rounded-xl border border-slate-200 bg-slate-100 p-4 shadow-sm md:bg-white">
               {activeDragScheduleId != null ? (
                 <p className="mb-2 rounded-md bg-sky-100 px-2 py-1.5 text-center text-xs font-medium text-sky-900">
                   ここにドロップすると計画を外せます
@@ -711,15 +1003,19 @@ export default function Page() {
                     次週で期限が来る項目はないか、すでに次週のタイムテーブルに計画済みです。
                   </p>
                 ) : (
-                  <div className="space-y-3">
-                    {filteredUnscheduledEquipments.map((equipment) => (
-                      <div
-                        key={equipment.id}
-                        draggable
-                        onDragStart={() => setActiveDragEquipmentId(equipment.id)}
-                        onDragEnd={() => setActiveDragEquipmentId(null)}
-                        className="cursor-grab rounded-lg border border-sky-200 bg-sky-50 p-3 shadow-sm active:cursor-grabbing"
-                      >
+                  <div className="space-y-3 md:space-y-3">
+                    {filteredUnscheduledEquipments.map((row, index) => {
+                      const equipment = row.equipment;
+                      return (
+                        <div
+                          key={`${equipment.id}-fwd-${row.requestIndex}`}
+                          draggable
+                          onDragStart={() => setActiveDragEquipmentId(equipment.id)}
+                          onDragEnd={() => setActiveDragEquipmentId(null)}
+                          className={`cursor-grab rounded-lg border border-sky-200 border-l-4 border-l-sky-600 p-3 shadow-sm active:cursor-grabbing ${
+                            index % 2 === 0 ? "bg-sky-50" : "bg-sky-100/80"
+                          }`}
+                        >
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-semibold text-sky-950">
                             {equipment.name}
@@ -727,6 +1023,11 @@ export default function Page() {
                           <span className="rounded-full bg-sky-200/90 px-2 py-0.5 text-[10px] font-bold text-sky-900">
                             前倒し
                           </span>
+                          {row.requestTotal > 1 ? (
+                            <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-sky-900">
+                              {row.requestIndex}/{row.requestTotal}
+                            </span>
+                          ) : null}
                         </div>
                         <div className="mt-2 flex flex-wrap gap-2 text-xs">
                           <span className="rounded bg-sky-100 px-2 py-1 text-sky-900">
@@ -745,8 +1046,16 @@ export default function Page() {
                             weekday: "short",
                           })}
                         </p>
-                      </div>
-                    ))}
+                        <button
+                          type="button"
+                          onClick={() => openPlanDialog(equipment.id)}
+                          className="mt-3 w-full rounded bg-sky-700 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-800"
+                        >
+                          この項目を計画する
+                        </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )
               ) : allDone ? (
@@ -759,14 +1068,16 @@ export default function Page() {
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {filteredUnscheduledEquipments.map((equipment) => (
-                    <div
-                      key={equipment.id}
-                      draggable
-                      onDragStart={() => setActiveDragEquipmentId(equipment.id)}
-                      onDragEnd={() => setActiveDragEquipmentId(null)}
-                      className="cursor-grab rounded-lg border border-slate-200 bg-slate-50 p-3 active:cursor-grabbing"
-                    >
+                  {filteredUnscheduledEquipments.map((row, index) => {
+                    const equipment = row.equipment;
+                    return (
+                      <div
+                        key={`${equipment.id}-now-${row.requestIndex}`}
+                        draggable
+                        onDragStart={() => setActiveDragEquipmentId(equipment.id)}
+                        onDragEnd={() => setActiveDragEquipmentId(null)}
+                        className={`cursor-grab rounded-lg border border-slate-200 border-l-4 p-3 shadow-sm active:cursor-grabbing ${taskTypeAccentBorder(equipment.taskType)} ${listCardStripeBg(index)}`}
+                      >
                       <p className="text-sm font-semibold text-slate-900">
                         {equipment.name}
                       </p>
@@ -774,6 +1085,11 @@ export default function Page() {
                         <span className="rounded bg-blue-100 px-2 py-1 text-blue-700">
                           {equipment.taskType}
                         </span>
+                        {row.requestTotal > 1 ? (
+                          <span className="rounded bg-amber-100 px-2 py-1 text-amber-800">
+                            未計画 {row.requestIndex}/{row.requestTotal}
+                          </span>
+                        ) : null}
                         <span className="rounded bg-violet-100 px-2 py-1 text-violet-700">
                           {equipment.cycleLabel}
                         </span>
@@ -787,17 +1103,23 @@ export default function Page() {
                           weekday: "short",
                         })}
                       </p>
-                    </div>
-                  ))}
+                      <button
+                        type="button"
+                        onClick={() => openPlanDialog(equipment.id)}
+                        className="mt-3 w-full rounded bg-slate-700 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      >
+                        この項目を計画する
+                      </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           </aside>
 
-          <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <h2 className="mb-3 text-lg font-semibold text-slate-900">
-              週間タイムテーブル
-            </h2>
+          <section className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-4 shadow-sm md:bg-white">
+            <h2 className="mb-3 text-lg font-semibold text-slate-900">タイムテーブル</h2>
             <div
               className={`mb-4 flex flex-col gap-3 rounded-lg border bg-slate-50 p-3 transition-[box-shadow,background-color] duration-300 md:flex-row md:items-center md:justify-between ${
                 weekStripHighlight
@@ -863,8 +1185,182 @@ export default function Page() {
                 </button>
               </div>
             </div>
+
+            <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3">
+              <div className="mb-3">
+                <h3 className="text-sm font-semibold text-slate-800">非稼働日</h3>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                  非稼働にした日は、メンテ周期のカウントから外します
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void setWholeWeekNonOperating()}
+                disabled={bulkSettingOffDays}
+                className="mb-3 w-full rounded-lg bg-slate-100 px-3 py-2.5 text-center text-xs font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {bulkSettingOffDays
+                  ? "更新中…"
+                  : DAYS.every((day) => isDayNonOperating(day))
+                    ? "この週の一括非稼働を取り消す"
+                    : "この週を一括で非稼働にする"}
+              </button>
+
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {DAYS.map((day) => {
+                  const off = isDayNonOperating(day);
+                  const isSaturday = day === "土";
+                  return (
+                    <button
+                      key={`off-${day}`}
+                      type="button"
+                      onClick={() => void toggleDayNonOperating(day)}
+                      aria-pressed={off}
+                      className={`flex min-h-[3.5rem] flex-col items-center justify-center rounded-lg px-1 py-2 ring-1 transition-colors ${
+                        off
+                          ? "bg-rose-50 text-rose-900 ring-rose-300"
+                          : "bg-white text-slate-800 ring-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="text-base font-bold leading-none">{day}</span>
+                      <span
+                        className={`mt-1 text-center text-[10px] font-medium leading-tight ${
+                          off ? "text-rose-800" : "text-slate-600"
+                        }`}
+                      >
+                        {isSaturday
+                          ? off
+                            ? "非稼働"
+                            : "休出"
+                          : off
+                            ? "非稼働"
+                            : "稼働"}
+                      </span>
+                      {isSaturday && off ? (
+                        <span className="mt-0.5 text-[9px] text-rose-700/80">標準</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-200 text-sm font-bold text-slate-700">
+                  日
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-700">日曜日</p>
+                  <p className="text-[11px] text-slate-500">常に非稼働（変更不可）</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mb-4 space-y-3 md:hidden">
+              <div
+                className="flex rounded-lg border border-slate-200 bg-white p-0.5"
+                role="tablist"
+                aria-label="表示モード"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={timetableView === "day"}
+                  onClick={() => setTimetableView("day")}
+                  className={`flex-1 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                    timetableView === "day"
+                      ? "bg-slate-800 text-white"
+                      : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  1日
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={timetableView === "week"}
+                  onClick={() => setTimetableView("week")}
+                  className={`flex-1 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                    timetableView === "week"
+                      ? "bg-slate-800 text-white"
+                      : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  週間
+                </button>
+              </div>
+
+              {timetableView === "day" ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {DAYS.map((day) => {
+                      const isTodayInWeek =
+                        relativeWeekPhrase === "今週" && todayDayLabel === day;
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => setSelectedDay(day)}
+                          className={`min-w-[2.75rem] rounded-lg px-3 py-2 text-sm font-semibold ring-1 transition-colors ${
+                            selectedDay === day
+                              ? "bg-blue-600 text-white ring-blue-600"
+                              : isTodayInWeek
+                                ? "bg-emerald-50 text-emerald-900 ring-emerald-300 hover:bg-emerald-100"
+                                : "bg-white text-slate-700 ring-slate-300 hover:bg-slate-50"
+                          }`}
+                        >
+                          {day}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={relativeWeekPhrase !== "今週" || !todayDayLabel}
+                      onClick={() => {
+                        if (todayDayLabel) setSelectedDay(todayDayLabel);
+                      }}
+                      className="rounded-lg bg-emerald-100 px-3 py-2 text-sm font-medium text-emerald-900 ring-1 ring-emerald-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      今日
+                    </button>
+                  </div>
+                  <p className="text-sm font-medium text-slate-700">
+                    {formatSelectedDayLabel(selectedWeekStart, selectedDay)}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+
+            {timetableView === "day" ? (
+              <div
+                className={`md:hidden transition-opacity duration-200 ${
+                  weekRefreshing ? "pointer-events-none opacity-40" : "opacity-100"
+                }`}
+              >
+                <DayTimetableView
+                  day={selectedDay}
+                  scheduledTasks={scheduledTasks}
+                  equipmentById={equipmentById}
+                  activeDragEquipmentId={activeDragEquipmentId}
+                  activeDragScheduleId={activeDragScheduleId}
+                  pulseTaskId={pulseTaskId}
+                  onDrop={handleDrop}
+                  onPlannedClick={handlePlannedCardClick}
+                  onScheduleDragStart={handleScheduleDragStart}
+                  onScheduleDragEnd={handleScheduleDragEnd}
+                  onTaskMoveClick={openMoveDialog}
+                  onTaskEditClick={openDetailPanel}
+                  onTaskRemoveClick={(task) => {
+                    void removeSchedule(task.id);
+                  }}
+                />
+              </div>
+            ) : null}
+
             <div
-              className={`relative grid min-w-[720px] grid-cols-6 gap-2 text-sm transition-opacity duration-200 ${
+              className={`relative grid min-w-[860px] grid-cols-7 gap-2 text-sm transition-opacity duration-200 ${
+                timetableView === "week" ? "grid" : "hidden"
+              } md:grid ${
                 weekRefreshing ? "pointer-events-none opacity-40" : "opacity-100"
               }`}
             >
@@ -890,14 +1386,150 @@ export default function Page() {
                   pulseTaskId={pulseTaskId}
                   onDrop={handleDrop}
                   onPlannedClick={handlePlannedCardClick}
-                  onTaskDoubleClick={handleTaskCardDoubleClick}
                   onScheduleDragStart={handleScheduleDragStart}
                   onScheduleDragEnd={handleScheduleDragEnd}
+                  onTaskMoveClick={openMoveDialog}
+                  onTaskEditClick={openDetailPanel}
+                  onTaskRemoveClick={(task) => {
+                    void removeSchedule(task.id);
+                  }}
                 />
               ))}
             </div>
           </section>
         </section>
+
+        {planTargetEquipment ? (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4"
+            onClick={closePlanDialog}
+            role="presentation"
+          >
+            <div
+              className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+            >
+              <h3 className="text-base font-bold text-slate-900">計画する枠を選択</h3>
+              <p className="mt-1 text-xs text-slate-600">{planTargetEquipment.name}</p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <label className="text-xs text-slate-700">
+                  曜日
+                  <select
+                    value={planDayInput}
+                    onChange={(e) => setPlanDayInput(e.target.value as (typeof DAYS)[number])}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-2 text-sm"
+                  >
+                    {DAYS.map((day) => (
+                      <option key={day} value={day}>
+                        {day}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs text-slate-700">
+                  時刻
+                  <select
+                    value={planSlotInput}
+                    onChange={(e) =>
+                      setPlanSlotInput(e.target.value as TimeSlot)
+                    }
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-2 text-sm"
+                  >
+                    {TIME_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closePlanDialog}
+                  className="rounded bg-white px-4 py-2 text-sm text-slate-700 ring-1 ring-slate-300"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void savePlanDialog()}
+                  className="rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
+                >
+                  計画する
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {moveTargetTask && moveTargetEquipment ? (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4"
+            onClick={closeMoveDialog}
+            role="presentation"
+          >
+            <div
+              className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+            >
+              <h3 className="text-base font-bold text-slate-900">計画を移動</h3>
+              <p className="mt-1 text-xs text-slate-600">{moveTargetEquipment.name}</p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <label className="text-xs text-slate-700">
+                  曜日
+                  <select
+                    value={moveDayInput}
+                    onChange={(e) => setMoveDayInput(e.target.value as (typeof DAYS)[number])}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-2 text-sm"
+                  >
+                    {DAYS.map((day) => (
+                      <option key={day} value={day}>
+                        {day}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs text-slate-700">
+                  時刻
+                  <select
+                    value={moveSlotInput}
+                    onChange={(e) =>
+                      setMoveSlotInput(e.target.value as TimeSlot)
+                    }
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-2 text-sm"
+                  >
+                    {TIME_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeMoveDialog}
+                  className="rounded bg-white px-4 py-2 text-sm text-slate-700 ring-1 ring-slate-300"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveMoveDialog()}
+                  className="rounded bg-violet-600 px-4 py-2 text-sm text-white hover:bg-violet-700"
+                >
+                  移動する
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {detailTask && detailEquipment ? (
           <div
@@ -1008,7 +1640,9 @@ function SlotScheduleCard({
   equipment,
   pulseTaskId,
   onPlannedClick,
-  onTaskDoubleClick,
+  onTaskEditClick,
+  onTaskMoveClick,
+  onTaskRemoveClick,
   onScheduleDragStart,
   onScheduleDragEnd,
 }: {
@@ -1016,7 +1650,9 @@ function SlotScheduleCard({
   equipment: Equipment;
   pulseTaskId: number | null;
   onPlannedClick: (task: ScheduledTask) => void;
-  onTaskDoubleClick: (task: ScheduledTask) => void;
+  onTaskEditClick: (task: ScheduledTask) => void;
+  onTaskMoveClick: (task: ScheduledTask) => void;
+  onTaskRemoveClick: (task: ScheduledTask) => void;
   onScheduleDragStart: (scheduleId: number) => void;
   onScheduleDragEnd: () => void;
 }) {
@@ -1035,17 +1671,53 @@ function SlotScheduleCard({
           onPlannedClick(task);
         }
       }}
-      onDoubleClick={() => onTaskDoubleClick(task)}
-      className={`cursor-grab select-none rounded border p-2 active:cursor-grabbing ${
+      className={`cursor-grab select-none rounded-lg border border-l-4 p-3 shadow-sm active:cursor-grabbing ${
         pulseTaskId === task.id
-          ? "border-sky-400 bg-sky-50 shadow-md ring-2 ring-sky-400/90"
+          ? "border-sky-400 border-l-sky-600 bg-sky-50 shadow-md ring-2 ring-sky-400/90"
           : task.status === "done"
-            ? "border-emerald-300 bg-emerald-100"
-            : "border-amber-200 bg-amber-50"
+            ? "border-emerald-300 border-l-emerald-600 bg-emerald-50"
+            : "border-amber-300 border-l-amber-500 bg-amber-50/90"
       }`}
     >
       <p className="text-xs font-semibold text-slate-900">{equipment.name}</p>
       <p className="mt-1 text-[11px] text-slate-700">{equipment.taskType}</p>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {task.status === "planned" ? (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTaskMoveClick(task);
+              }}
+              className="rounded bg-violet-100 px-2 py-1 text-[11px] font-medium text-violet-800"
+            >
+              移動
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTaskRemoveClick(task);
+              }}
+              className="rounded bg-rose-100 px-2 py-1 text-[11px] font-medium text-rose-800"
+            >
+              外す
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTaskEditClick(task);
+            }}
+            className="rounded bg-emerald-100 px-2 py-1 text-[11px] font-medium text-emerald-800"
+          >
+            編集
+          </button>
+        )}
+      </div>
       {task.status === "done" && task.doneAt ? (
         <>
           <div className="mt-1.5 rounded bg-white/70 p-1.5 text-[11px] text-emerald-900">
@@ -1056,14 +1728,158 @@ function SlotScheduleCard({
             </p>
             {task.note ? <p>メモ: {task.note}</p> : null}
           </div>
-          <p className="mt-1 text-[10px] text-emerald-900/75">
-            ダブルクリックで班員・メモを編集
-          </p>
+          <p className="mt-1 text-[10px] text-emerald-900/75">編集ボタンで班員・メモを変更</p>
         </>
       ) : (
         <p className="mt-1.5 text-[10px] leading-snug text-amber-900/80">タップで実行済み</p>
       )}
     </div>
+  );
+}
+
+function DayTimetableView({
+  day,
+  scheduledTasks,
+  equipmentById,
+  activeDragEquipmentId,
+  activeDragScheduleId,
+  pulseTaskId,
+  onDrop,
+  onPlannedClick,
+  onTaskEditClick,
+  onTaskMoveClick,
+  onTaskRemoveClick,
+  onScheduleDragStart,
+  onScheduleDragEnd,
+}: {
+  day: DayLabel;
+  scheduledTasks: ScheduledTask[];
+  equipmentById: Record<number, Equipment>;
+  activeDragEquipmentId: number | null;
+  activeDragScheduleId: number | null;
+  pulseTaskId: number | null;
+  onDrop: (day: string, slot: string) => void;
+  onPlannedClick: (task: ScheduledTask) => void;
+  onTaskEditClick: (task: ScheduledTask) => void;
+  onTaskMoveClick: (task: ScheduledTask) => void;
+  onTaskRemoveClick: (task: ScheduledTask) => void;
+  onScheduleDragStart: (scheduleId: number) => void;
+  onScheduleDragEnd: () => void;
+}) {
+  return (
+    <div className="space-y-4">
+      {TIME_SLOTS.map((slot) => (
+        <DaySlotCell
+          key={slot}
+          day={day}
+          slot={slot}
+          scheduledTasks={scheduledTasks}
+          equipmentById={equipmentById}
+          activeDragEquipmentId={activeDragEquipmentId}
+          activeDragScheduleId={activeDragScheduleId}
+          pulseTaskId={pulseTaskId}
+          onDrop={onDrop}
+          onPlannedClick={onPlannedClick}
+          onTaskEditClick={onTaskEditClick}
+          onTaskMoveClick={onTaskMoveClick}
+          onTaskRemoveClick={onTaskRemoveClick}
+          onScheduleDragStart={onScheduleDragStart}
+          onScheduleDragEnd={onScheduleDragEnd}
+        />
+      ))}
+    </div>
+  );
+}
+
+function DaySlotCell({
+  day,
+  slot,
+  scheduledTasks,
+  equipmentById,
+  activeDragEquipmentId,
+  activeDragScheduleId,
+  pulseTaskId,
+  onDrop,
+  onPlannedClick,
+  onTaskEditClick,
+  onTaskMoveClick,
+  onTaskRemoveClick,
+  onScheduleDragStart,
+  onScheduleDragEnd,
+}: {
+  day: DayLabel;
+  slot: string;
+  scheduledTasks: ScheduledTask[];
+  equipmentById: Record<number, Equipment>;
+  activeDragEquipmentId: number | null;
+  activeDragScheduleId: number | null;
+  pulseTaskId: number | null;
+  onDrop: (day: string, slot: string) => void;
+  onPlannedClick: (task: ScheduledTask) => void;
+  onTaskEditClick: (task: ScheduledTask) => void;
+  onTaskMoveClick: (task: ScheduledTask) => void;
+  onTaskRemoveClick: (task: ScheduledTask) => void;
+  onScheduleDragStart: (scheduleId: number) => void;
+  onScheduleDragEnd: () => void;
+}) {
+  const tasksWithEquipment = useMemo(
+    () =>
+      scheduledTasks
+        .filter((t) => t.day === day && t.slot === slot)
+        .sort((a, b) => a.id - b.id)
+        .map((task) => ({
+          task,
+          equipment: equipmentById[task.equipmentId],
+        }))
+        .filter(
+          (row): row is { task: ScheduledTask; equipment: Equipment } => row.equipment != null,
+        ),
+    [day, equipmentById, scheduledTasks, slot],
+  );
+
+  return (
+    <section
+      id={getSlotAnchorId(day, slot, "day")}
+      className="rounded-xl border border-slate-200/80 bg-slate-200/40 p-2 md:border-transparent md:bg-transparent md:p-0"
+    >
+      <h3 className="mb-2 rounded-lg bg-slate-300/50 px-3 py-2.5 text-center text-sm font-bold tracking-wide text-slate-800 md:bg-slate-100 md:font-semibold md:text-slate-700">
+        {slot}
+      </h3>
+      <div
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={() => onDrop(day, slot)}
+        className={`min-h-24 rounded-lg border p-2 transition md:rounded-md md:p-3 ${
+          activeDragEquipmentId
+            ? "border-blue-300 bg-blue-50"
+            : activeDragScheduleId
+              ? "border-violet-200 bg-violet-50/60"
+              : "border-slate-300 bg-slate-100/90 md:border-slate-200 md:bg-white"
+        }`}
+      >
+        {tasksWithEquipment.length === 0 ? (
+          <p className="flex min-h-16 items-center justify-center text-center text-sm text-slate-400">
+            {activeDragEquipmentId ? "ここにドロップ" : "未割り当て"}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {tasksWithEquipment.map(({ task, equipment }) => (
+              <SlotScheduleCard
+                key={task.id}
+                task={task}
+                equipment={equipment}
+                pulseTaskId={pulseTaskId}
+                onPlannedClick={onPlannedClick}
+                onTaskEditClick={onTaskEditClick}
+                onTaskMoveClick={onTaskMoveClick}
+                onTaskRemoveClick={onTaskRemoveClick}
+                onScheduleDragStart={onScheduleDragStart}
+                onScheduleDragEnd={onScheduleDragEnd}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1077,7 +1893,9 @@ function TimeSlotRow({
   pulseTaskId,
   onDrop,
   onPlannedClick,
-  onTaskDoubleClick,
+  onTaskEditClick,
+  onTaskMoveClick,
+  onTaskRemoveClick,
   onScheduleDragStart,
   onScheduleDragEnd,
 }: {
@@ -1090,7 +1908,9 @@ function TimeSlotRow({
   pulseTaskId: number | null;
   onDrop: (day: string, slot: string) => void;
   onPlannedClick: (task: ScheduledTask) => void;
-  onTaskDoubleClick: (task: ScheduledTask) => void;
+  onTaskEditClick: (task: ScheduledTask) => void;
+  onTaskMoveClick: (task: ScheduledTask) => void;
+  onTaskRemoveClick: (task: ScheduledTask) => void;
   onScheduleDragStart: (scheduleId: number) => void;
   onScheduleDragEnd: () => void;
 }) {
@@ -1169,12 +1989,12 @@ function TimeSlotRow({
       );
   }, [expandedCell, equipmentById, scheduledTasks]);
 
-  const handleTaskDoubleClick = useCallback(
+  const handleTaskEditClick = useCallback(
     (task: ScheduledTask) => {
       setExpandedCell(null);
-      onTaskDoubleClick(task);
+      onTaskEditClick(task);
     },
-    [onTaskDoubleClick],
+    [onTaskEditClick],
   );
 
   const expandedPopover =
@@ -1221,7 +2041,9 @@ function TimeSlotRow({
                   equipment={equipment}
                   pulseTaskId={pulseTaskId}
                   onPlannedClick={onPlannedClick}
-                  onTaskDoubleClick={handleTaskDoubleClick}
+                  onTaskEditClick={handleTaskEditClick}
+                  onTaskMoveClick={onTaskMoveClick}
+                  onTaskRemoveClick={onTaskRemoveClick}
                   onScheduleDragStart={onScheduleDragStart}
                   onScheduleDragEnd={onScheduleDragEnd}
                 />
@@ -1256,6 +2078,7 @@ function TimeSlotRow({
 
         return (
           <div
+            id={getSlotAnchorId(day, slot, "week")}
             key={`${day}-${slot}`}
             onDragOver={(event) => event.preventDefault()}
             onDrop={() => onDrop(day, slot)}
@@ -1273,7 +2096,9 @@ function TimeSlotRow({
                 equipment={tasksWithEquipment[0].equipment}
                 pulseTaskId={pulseTaskId}
                 onPlannedClick={onPlannedClick}
-                onTaskDoubleClick={handleTaskDoubleClick}
+                onTaskEditClick={handleTaskEditClick}
+                onTaskMoveClick={onTaskMoveClick}
+                onTaskRemoveClick={onTaskRemoveClick}
                 onScheduleDragStart={onScheduleDragStart}
                 onScheduleDragEnd={onScheduleDragEnd}
               />

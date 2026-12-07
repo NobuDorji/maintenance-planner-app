@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import { AppBrandHeader } from "@/components/AppBrandHeader";
 
 type TeamMember = {
   id: number;
@@ -68,18 +68,10 @@ export default function MembersPage() {
   return (
     <main className="min-h-screen bg-slate-50 p-6">
       <div className="mx-auto max-w-3xl space-y-4">
-        <header className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">班員マスタ</h1>
-            <p className="text-sm text-slate-600">班員の追加・削除を管理します。</p>
-          </div>
-          <Link
-            href="/"
-            className="rounded bg-slate-700 px-3 py-2 text-sm text-white hover:bg-slate-800"
-          >
-            今週の計画へ
-          </Link>
-        </header>
+        <AppBrandHeader
+          pageTitle="班員マスタ"
+          description="班員の追加・削除を管理します。"
+        />
 
         {errorMessage ? (
           <p className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">

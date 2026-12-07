@@ -1,10 +1,26 @@
 import { prisma } from "@/lib/prisma";
 import { DEFAULT_EQUIPMENT, DEFAULT_TEAM_MEMBERS } from "@/lib/defaultData";
+import { LEGACY_SLOT_MAP } from "@/lib/timeSlots";
 
 let seedEnsured = false;
 
+async function migrateLegacyTimeSlots() {
+  // 15:00→13:00 より先に 13:00→昼 へ（衝突防止）
+  const order = ["08:00", "10:00", "13:00", "15:00"] as const;
+  for (const legacy of order) {
+    const current = LEGACY_SLOT_MAP[legacy];
+    if (!current) continue;
+    await prisma.maintenancePlan.updateMany({
+      where: { slot: legacy },
+      data: { slot: current },
+    });
+  }
+}
+
 export async function ensureSeedData() {
   if (seedEnsured) return;
+
+  await migrateLegacyTimeSlots();
 
   const memberCount = await prisma.teamMember.count();
 
@@ -21,6 +37,8 @@ export async function ensureSeedData() {
           taskType: item.taskType,
           cycleLabel: item.cycleLabel,
           cycleDays: item.cycleDays,
+          scheduleType: item.scheduleType,
+          timesPerWeek: item.timesPerWeek,
           isActive: true,
         },
       });
