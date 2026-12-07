@@ -7,6 +7,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ラップ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -15,6 +17,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ラップ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -23,6 +27,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ラップ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -31,6 +37,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ラップ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -39,6 +47,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ガン先タイツ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -47,6 +57,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ガン先タイツ交換",
     cycleLabel: "週1",
     cycleDays: 7,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-27",
   },
   {
@@ -55,6 +67,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ビニール養生交換",
     cycleLabel: "月1",
     cycleDays: 30,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-01",
   },
   {
@@ -63,6 +77,8 @@ export const DEFAULT_EQUIPMENT = [
     taskType: "ビニール養生交換",
     cycleLabel: "月1",
     cycleDays: 30,
+    scheduleType: "interval_days",
+    timesPerWeek: null,
     lastDoneAt: "2026-04-01",
   },
 ] as const;
